@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProofEscrow — money moves against numbers, not vibes</title>
+<style>
+  body{font-family:system-ui,sans-serif;margin:0;background:#0b1020;color:#e8ecf8}
+  main{max-width:860px;margin:0 auto;padding:32px 20px 64px}
+  h1{font-size:28px;margin:0 0 8px} .sub{color:#aab4d4;margin:0 0 28px;line-height:1.5}
+  .card{background:#141b33;border:1px solid #26315c;border-radius:12px;padding:18px 20px;margin:14px 0}
+  .row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  .score{font-size:30px;font-weight:700} .paid{color:#4ade80} .refund{color:#fbbf24}
+  a{color:#7dd3fc;word-break:break-all} code{color:#c4b5fd}
+  .bar{height:10px;background:#26315c;border-radius:5px;overflow:hidden;margin:10px 0}
+  .bar>div{height:100%;background:#4ade80}
+  small{color:#8b96bd} table{width:100%;border-collapse:collapse}
+  td{padding:6px 4px;border-bottom:1px solid #26315c}
+</style>
+</head>
+<body>
+<main>
+  <h1>ProofEscrow</h1>
+  <p class="sub">Quantitative proof-of-work receipts gating proportional USDC
+  milestone release on Stellar. The freelancer submits measurable QA metrics,
+  the contract scores them in basis points, release pays
+  <code>milestone × score / 10,000</code> and refunds the rest in the same
+  transaction. Live on Stellar testnet, seeded in Circle testnet USDC.</p>
+
+  <div class="card">
+    <div class="row"><strong>Contract (testnet)</strong>
+    <a href="https://stellar.expert/explorer/testnet/contract/CAYOQ7KSFV7AFO4GNX5LPETUJ7I53EN7D76YNVYCIF6NL2NFDDOJKISA">CAYOQ7KS…OJKISA</a></div>
+    <small>Demo agreement 0 · milestones 2 / 1 / 0.5 USDC · min_rows 1000 ·
+    reconciliation target 0.5 · 7-day dispute window</small>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>Milestone 0 — 1000 rows, 12 faults, 50/50 checks</span>
+    <span class="score">10000</span></div>
+    <div class="bar"><div style="width:100%"></div></div>
+    <span class="paid">Paid 2.0 USDC</span> · refund 0 · rating 5 ·
+    <a href="https://stellar.expert/explorer/testnet/tx/48130e35e387637319d13690b87c75fc620434e425cf33c9bad0a4c95b3711cb">release tx</a>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>Milestone 1 — 500 rows, 3 faults, 25/50 checks</span>
+    <span class="score">5100</span></div>
+    <div class="bar"><div style="width:51%"></div></div>
+    <span class="paid">Paid 0.51 USDC</span> ·
+    <span class="refund">refunded 0.49 USDC</span> · rating 4 · same tx ·
+    <a href="https://stellar.expert/explorer/testnet/tx/a495ff089bde14ce6c7c1bcce2f22b889061f5fb2af014d0718c86c77ae45ea4">release tx</a>
+  </div>
+
+  <div class="card">
+    <div class="row"><span>Milestone 2 — 800 rows, 7 faults, 40/50 checks</span>
+    <span class="score">8075</span></div>
+    <div class="bar"><div style="width:80.75%"></div></div>
+    Awaiting countersign ·
+    <a href="https://stellar.expert/explorer/testnet/tx/8a2d2abebed7b7f2515893eba797e6a0a14526f9ab229208980d532c454ae461">proof tx</a>
+    <br><small>Score by hand: 3500×0.8 + 3500×0.8 + 1000×7/8 + 2000×0.8
+    = 2800 + 2800 + 875 + 1600 = 8075</small>
+  </div>
+
+  <div class="card">
+    <strong>Freelancer reputation: 58 points</strong> (35 + 23) · 2 released ·
+    1 unique client · 2.51 USDC earned · agent verify fee 0.01 USDC paid
+    (<a href="https://stellar.expert/explorer/testnet/tx/7b31238078070b97697d597955501d172c13520a0c43525981dbf3ed6c670d9c">tx</a>)
+    <table>
+      <tr><td>Client USDC balance (live)</td><td id="client">…</td></tr>
+      <tr><td>Freelancer USDC balance (live)</td><td id="freelancer">…</td></tr>
+      <tr><td>Agent USDC balance (live)</td><td id="agent">…</td></tr>
+    </table>
+    <small>Balances read live from Horizon testnet; seeded state above is
+    from the transactions linked. Testnet only, unaudited.</small>
+  </div>
+</main>
+<script>
+const accounts = {
+  client: "GDWN63U3C6C3SS3HHI7SP63AV7JDFG2SNCG7VKTQTGRMX6GDVQU3OMMH",
+  freelancer: "GDQVKVEW7KIHFGVLE6PHDCPPN3TMFNFIGKJ3FRPDINNPPJGKW6OALIET",
+  agent: "GBGNCFY2J26SXUQ6M7SAJZ4VW7LQGW7VR7NW6Y62EGJWTTHBHCPUKBIE"
+};
+for (const [id, addr] of Object.entries(accounts)) {
+  fetch("https://horizon-testnet.stellar.org/accounts/" + addr)
+    .then(r => r.json())
+    .then(d => {
+      const b = (d.balances || []).find(x => x.asset_code === "USDC");
+      document.getElementById(id).textContent = b ? b.balance + " USDC" : "no USDC trustline";
+    })
+    .catch(() => document.getElementById(id).textContent = "unavailable");
+}
+</script>
+</body>
+</html>

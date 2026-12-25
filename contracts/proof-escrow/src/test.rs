@@ -79,8 +79,8 @@ impl Setup {
             &500_000i128,
         )
     }
-    /// Half proof: rows 500/1000 (2000) + checks 25/50 (2000) + recon
-    /// 250k/500k (1000) = 5000 bps.
+    /// Half proof: rows 500/1000 (1750) + checks 25/50 (1750) + faults
+    /// 3 of target 5 (600) + recon 250k/500k (1000) = 5100 bps.
     fn proof_half(&self, id: u64, m: u32) -> u32 {
         self.contract.submit_proof(
             &id,
@@ -115,12 +115,12 @@ fn half_score_pays_proportional_and_refunds_rest() {
     let s = setup();
     let id = s.create_funded();
     let before = s.balance(&s.client_addr);
-    assert_eq!(s.proof_half(id, 0), 5_000);
+    assert_eq!(s.proof_half(id, 0), 5_100);
     s.contract.countersign(&id, &0, &s.client_addr, &4);
     let paid = s.contract.release(&id, &0);
-    assert_eq!(paid, 500_000);
-    assert_eq!(s.balance(&s.freelancer), 500_000);
-    assert_eq!(s.balance(&s.client_addr), before + 500_000);
+    assert_eq!(paid, 510_000);
+    assert_eq!(s.balance(&s.freelancer), 510_000);
+    assert_eq!(s.balance(&s.client_addr), before + 490_000);
 }
 
 #[test]
@@ -140,16 +140,17 @@ fn multi_milestone_completes_agreement() {
 #[test]
 fn score_formula_hand_recomputable() {
     let s = setup();
-    // 4000*800/1000=3200, 4000*40/50=3200, 2000*400k/500k=1600 -> 8000
+    // 3500*800/1000=2800, 3500*40/50=2800, faults 8/8 target=1000,
+    // 2000*400k/500k=1600 -> 8200
     assert_eq!(
         s.contract
-            .compute_score(&800, &1000, &40, &50, &400_000, &500_000),
-        8_000
+            .compute_score(&800, &1000, &8, &40, &50, &400_000, &500_000),
+        8_200
     );
     // over-target caps at 10_000
     assert_eq!(
         s.contract
-            .compute_score(&5000, &1000, &50, &50, &999_999, &500_000),
+            .compute_score(&5000, &1000, &60, &50, &50, &999_999, &500_000),
         10_000
     );
 }
@@ -410,8 +411,8 @@ fn arbiter_resolve_to_freelancer_proportional() {
     s.proof_half(id, 0);
     s.contract.dispute(&id, &0, &s.client_addr);
     let paid = s.contract.resolve(&id, &0, &s.arbiter, &true);
-    assert_eq!(paid, 500_000);
-    assert_eq!(s.balance(&s.freelancer), 500_000);
+    assert_eq!(paid, 510_000);
+    assert_eq!(s.balance(&s.freelancer), 510_000);
 }
 
 #[test]
@@ -550,9 +551,70 @@ fn cancel_only_before_funding() {
 #[test]
 fn unknown_agreement_rejected() {
     let s = setup();
-    assert_eq!(
-        s.contract.try_get_agreement(&999),
-        Err(Ok(Error::NotFound))
-    );
+    assert_eq!(s.contract.try_get_agreement(&999), Err(Ok(Error::NotFound)));
     assert_eq!(s.contract.agreement_count(), 0);
+}
+
+#[test]
+fn countersign_after_window_rejected_then_claim_expired_works() {
+    let s = setup();
+    let id = s.create_funded();
+    s.proof_perfect(id, 0);
+    // exactly at window end: countersign still allowed on milestone 1 path
+    s.env.ledger().with_mut(|l| l.timestamp += 86_400);
+    s.contract.countersign(&id, &0, &s.client_addr, &5);
+    s.contract.release(&id, &0);
+    // milestone 1: proof, then window passes -> late countersign rejected,
+    // freelancer claim_expired governs instead
+    s.proof_perfect(id, 1);
+    s.env.ledger().with_mut(|l| l.timestamp += 86_401);
+    assert_eq!(
+        s.contract.try_countersign(&id, &1, &s.client_addr, &5),
+        Err(Ok(Error::WindowClosed))
+    );
+    let paid = s.contract.claim_expired(&id, &1, &s.freelancer);
+    assert_eq!(paid, 500_000);
+    let rep = s.contract.reputation(&s.freelancer);
+    assert_eq!(rep.auto_released_count, 1);
+}
+
+#[test]
+fn dispute_won_earns_reduced_reputation_no_unique_bonus() {
+    let s = setup();
+    let id = s.create_funded();
+    s.proof_half(id, 0); // score 5100
+    s.contract.dispute(&id, &0, &s.client_addr);
+    let paid = s.contract.resolve(&id, &0, &s.arbiter, &true);
+    assert_eq!(paid, 510_000);
+    let rep = s.contract.reputation(&s.freelancer);
+    // 2 + 5100/2000 = 4, far below countersigned weight (10+0+5+5=20)
+    assert_eq!(rep.points, 4);
+    assert_eq!(rep.unique_clients, 0);
+    assert_eq!(rep.dispute_count, 1);
+    assert_eq!(rep.released_count, 1);
+    assert_eq!(rep.total_earned, 510_000);
+}
+
+#[test]
+fn faults_found_moves_score_capped_at_1000() {
+    let s = setup();
+    // identical metrics, only faults differ: 0 faults vs >=1% of rows
+    let no_faults = s
+        .contract
+        .compute_score(&1000, &1000, &0, &50, &50, &500_000, &500_000);
+    let with_faults = s
+        .contract
+        .compute_score(&1000, &1000, &10, &50, &50, &500_000, &500_000);
+    assert_eq!(no_faults, 9_000);
+    assert_eq!(with_faults, 10_000);
+    // reporting far more faults cannot exceed the 1000 cap
+    let many_faults = s
+        .contract
+        .compute_score(&1000, &1000, &900, &50, &50, &500_000, &500_000);
+    assert_eq!(many_faults, 10_000);
+    // partial fault reporting scales: 5 of target 10 -> 500
+    let half_faults = s
+        .contract
+        .compute_score(&1000, &1000, &5, &50, &50, &500_000, &500_000);
+    assert_eq!(half_faults, 9_500);
 }

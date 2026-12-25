@@ -17,8 +17,11 @@ Unaudited, testnet only. Do not send mainnet funds.
 - client ≠ freelancer (self-approval impossible); arbiter ≠ both parties.
 - Every mutating call requires auth of the named role and rejects other
   callers with `Unauthorized`.
-- Release exactly once (status machine); dispute only inside the window;
+- Release exactly once (status machine); countersign and dispute only
+  inside the window (a late countersign cannot pre-empt auto-release);
   auto-release only after it; disputed funds frozen until resolution.
+  A dispute won at the arbiter earns reduced reputation (2 + score/2000,
+  no unique-client bonus), never countersigned weight.
 - Amounts positive, ≤10 milestones, checked total; metrics validated
   (faults ≤ rows, checks_passed ≤ checks_total, reconciled ≥ 0).
 - Verification fee capped at 0.1 token base units (1,000,000) so the paid
@@ -29,9 +32,10 @@ Unaudited, testnet only. Do not send mainnet funds.
 
 ## Known limits / not claimed
 - No mainnet deployment, no audit, no real users yet.
-- Seed demo uses the native XLM SAC; the contract is token-agnostic
-  (SEP-41). Circle testnet USDC run is in progress — until its tx hashes are
-  in the README, USDC is a target asset, not a proven one.
+- Seed demo runs on Circle testnet USDC (tx hashes in README); the
+  contract itself is token-agnostic (SEP-41). Fault reporting is capped
+  at 1000 bps of score, so invented faults can gain at most 10% before
+  the client countersigns or disputes.
 - `verify_receipt` is the on-chain paid-verification primitive; an x402 HTTP
   wrapper around it is roadmap, not shipped.
 - Reputation is per-contract; portability across contracts is future work.

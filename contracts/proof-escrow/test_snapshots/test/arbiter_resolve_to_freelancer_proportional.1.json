@@ -611,7 +611,7 @@
                       "symbol": "paid_to_freelancer"
                     },
                     "val": {
-                      "i128": "500000"
+                      "i128": "510000"
                     }
                   },
                   {
@@ -635,7 +635,7 @@
                       "symbol": "refunded_to_client"
                     },
                     "val": {
-                      "i128": "500000"
+                      "i128": "490000"
                     }
                   },
                   {
@@ -651,7 +651,7 @@
                       "symbol": "score_bps"
                     },
                     "val": {
-                      "u32": 5000
+                      "u32": 5100
                     }
                   },
                   {
@@ -870,7 +870,7 @@
                       "symbol": "points"
                     },
                     "val": {
-                      "u32": 20
+                      "u32": 4
                     }
                   },
                   {
@@ -886,7 +886,7 @@
                       "symbol": "total_earned"
                     },
                     "val": {
-                      "i128": "500000"
+                      "i128": "510000"
                     }
                   },
                   {
@@ -894,40 +894,10 @@
                       "symbol": "unique_clients"
                     },
                     "val": {
-                      "u32": 1
+                      "u32": 0
                     }
                   }
                 ]
-              }
-            }
-          },
-          "ext": "v0"
-        },
-        "live_until": 500000
-      },
-      {
-        "entry": {
-          "last_modified_ledger_seq": 0,
-          "data": {
-            "contract_data": {
-              "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
-              "key": {
-                "vec": [
-                  {
-                    "symbol": "SeenClient"
-                  },
-                  {
-                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4"
-                  },
-                  {
-                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"
-                  }
-                ]
-              },
-              "durability": "persistent",
-              "val": {
-                "bool": true
               }
             }
           },
@@ -996,7 +966,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "9999000000"
+                      "i128": "9998990000"
                     }
                   },
                   {
@@ -1048,7 +1018,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "500000"
+                      "i128": "510000"
                     }
                   },
                   {

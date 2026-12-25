@@ -1,4 +1,7 @@
 #![no_std]
+// Contract entry points take flat arguments by design (Soroban ABI);
+// events use the classic publish API, still supported in SDK 30.
+#![allow(clippy::too_many_arguments, deprecated)]
 //! ProofEscrow — quantitative proof-of-work receipts gating proportional
 //! stablecoin milestone release on Stellar/Soroban.
 //!
@@ -15,21 +18,31 @@
 //! read path (`get_milestone`) stays open for judges.
 //!
 //! Score formula (published, hand-recomputable):
-//!   completeness = 4000 * min(rows_checked, min_rows) / min_rows
-//!   quality      = 4000 * checks_passed / checks_total
+//!   completeness   = 3500 * min(rows_checked, min_rows) / min_rows
+//!   quality        = 3500 * checks_passed / checks_total
+//!   fault_reporting = 1000 * min(faults_found, rows_checked/100)
+//!                     / max(1, rows_checked/100)
+//!                     (reporting faults at >=1% of rows checked earns the
+//!                     full component; capped so inventing faults can gain
+//!                     at most 10% and the client can still dispute)
 //!   reconciliation = 2000 * min(reconciled_total, target) / target
-//!                    (2000 if target == 0 and reconciled_total >= 0)
-//!   score_bps = completeness + quality + reconciliation   (0..=10_000)
+//!                    (2000 if target == 0: the client set no
+//!                    reconciliation target, so the component is waived)
+//!   score_bps = completeness + quality + fault_reporting
+//!               + reconciliation                          (0..=10_000)
 //!
 //! Reputation points per released milestone (capped, anti-farming):
 //!   countersigned: 10 + rating*2 + score_bps/1000        (max 30)
 //!                  + 5 first time this client pays this freelancer
 //!   auto-release :  4 + score_bps/2000                   (max 9, no bonus)
+//!   dispute won  :  2 + score_bps/2000                   (max 7, no bonus;
+//!                  the dispute itself is counted permanently, so a
+//!                  disputed win never earns countersigned weight)
 //!   dispute lost :  0 points, dispute count permanent
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, BytesN,
-    Env, Vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, BytesN, Env,
+    Vec,
 };
 
 const MAX_MILESTONES: u32 = 10;
@@ -152,6 +165,14 @@ pub struct ReceiptView {
     pub reputation_points: u32,
 }
 
+/// How a milestone reached release; decides reputation weight.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RepKind {
+    Countersigned,
+    AutoRelease,
+    DisputeWon,
+}
+
 #[contracttype]
 enum DataKey {
     NextId,
@@ -249,8 +270,7 @@ impl ProofEscrow {
             };
             Self::save_milestone(&env, id, i as u32, &m);
         }
-        env.events()
-            .publish((symbol_short!("created"), id), total);
+        env.events().publish((symbol_short!("created"), id), total);
         Ok(id)
     }
 
@@ -258,15 +278,18 @@ impl ProofEscrow {
     pub fn fund(env: Env, id: u64, client: Address) -> Result<(), Error> {
         let mut ag = Self::load_agreement(&env, id)?;
         client.require_auth();
-        if client != ag.client { return Err(Error::Unauthorized); }
+        if client != ag.client {
+            return Err(Error::Unauthorized);
+        }
         if ag.status != AgreementStatus::Created {
             return Err(Error::BadState);
         }
         let token_client = token::Client::new(&env, &ag.token);
-        token_client.transfer(&ag.client, &env.current_contract_address(), &ag.total);
+        token_client.transfer(&ag.client, env.current_contract_address(), &ag.total);
         ag.status = AgreementStatus::Funded;
         Self::save_agreement(&env, id, &ag);
-        env.events().publish((symbol_short!("funded"), id), ag.total);
+        env.events()
+            .publish((symbol_short!("funded"), id), ag.total);
         Ok(())
     }
 
@@ -275,7 +298,9 @@ impl ProofEscrow {
     pub fn cancel(env: Env, id: u64, client: Address) -> Result<(), Error> {
         let mut ag = Self::load_agreement(&env, id)?;
         client.require_auth();
-        if client != ag.client { return Err(Error::Unauthorized); }
+        if client != ag.client {
+            return Err(Error::Unauthorized);
+        }
         if ag.status != AgreementStatus::Created {
             return Err(Error::BadState);
         }
@@ -302,7 +327,9 @@ impl ProofEscrow {
     ) -> Result<u32, Error> {
         let ag = Self::load_agreement(&env, id)?;
         freelancer.require_auth();
-        if freelancer != ag.freelancer { return Err(Error::Unauthorized); }
+        if freelancer != ag.freelancer {
+            return Err(Error::Unauthorized);
+        }
         if ag.status != AgreementStatus::Funded {
             return Err(Error::BadState);
         }
@@ -321,6 +348,7 @@ impl ProofEscrow {
         let score = Self::score_bps(
             rows_checked,
             ag.min_rows,
+            faults_found,
             checks_passed,
             checks_total,
             reconciled_total,
@@ -341,18 +369,32 @@ impl ProofEscrow {
         Ok(score)
     }
 
-    /// Client countersigns the receipt with a 1–5 rating. Only the named
-    /// client can do this; self-approval is impossible by construction.
-    pub fn countersign(env: Env, id: u64, milestone: u32, client: Address, rating: u32) -> Result<(), Error> {
+    /// Client countersigns the receipt with a 1–5 rating, inside the
+    /// dispute window only. Only the named client can do this;
+    /// self-approval is impossible by construction. After the window the
+    /// freelancer's claim_expired path governs, so a late countersign
+    /// cannot pre-empt auto-release or rewrite the reputation path.
+    pub fn countersign(
+        env: Env,
+        id: u64,
+        milestone: u32,
+        client: Address,
+        rating: u32,
+    ) -> Result<(), Error> {
         let ag = Self::load_agreement(&env, id)?;
         client.require_auth();
-        if client != ag.client { return Err(Error::Unauthorized); }
+        if client != ag.client {
+            return Err(Error::Unauthorized);
+        }
         if !(1..=5).contains(&rating) {
             return Err(Error::BadRating);
         }
         let mut m = Self::load_milestone(&env, id, milestone)?;
         if m.status != MilestoneStatus::ProofSubmitted {
             return Err(Error::BadState);
+        }
+        if env.ledger().timestamp() > m.submitted_at + ag.dispute_window_secs {
+            return Err(Error::WindowClosed);
         }
         m.status = MilestoneStatus::Countersigned;
         m.rating = rating;
@@ -367,7 +409,9 @@ impl ProofEscrow {
     pub fn dispute(env: Env, id: u64, milestone: u32, client: Address) -> Result<(), Error> {
         let ag = Self::load_agreement(&env, id)?;
         client.require_auth();
-        if client != ag.client { return Err(Error::Unauthorized); }
+        if client != ag.client {
+            return Err(Error::Unauthorized);
+        }
         let mut m = Self::load_milestone(&env, id, milestone)?;
         if m.status != MilestoneStatus::ProofSubmitted {
             return Err(Error::BadState);
@@ -395,7 +439,7 @@ impl ProofEscrow {
         let paid = Self::pay_proportional(&env, &ag, &mut m);
         m.status = MilestoneStatus::Released;
         Self::save_milestone(&env, id, milestone, &m);
-        Self::award_reputation(&env, &ag, &m, false);
+        Self::award_reputation(&env, &ag, &m, RepKind::Countersigned);
         Self::settle_one(&env, &mut ag, id);
         env.events()
             .publish((symbol_short!("released"), id, milestone), paid);
@@ -404,10 +448,17 @@ impl ProofEscrow {
 
     /// Silence past the dispute window: freelancer claims the same
     /// proportional amount, at reduced reputation weight.
-    pub fn claim_expired(env: Env, id: u64, milestone: u32, freelancer: Address) -> Result<i128, Error> {
+    pub fn claim_expired(
+        env: Env,
+        id: u64,
+        milestone: u32,
+        freelancer: Address,
+    ) -> Result<i128, Error> {
         let mut ag = Self::load_agreement(&env, id)?;
         freelancer.require_auth();
-        if freelancer != ag.freelancer { return Err(Error::Unauthorized); }
+        if freelancer != ag.freelancer {
+            return Err(Error::Unauthorized);
+        }
         let mut m = Self::load_milestone(&env, id, milestone)?;
         if m.status != MilestoneStatus::ProofSubmitted {
             return Err(Error::BadState);
@@ -419,7 +470,7 @@ impl ProofEscrow {
         m.status = MilestoneStatus::Released;
         m.auto_released = true;
         Self::save_milestone(&env, id, milestone, &m);
-        Self::award_reputation(&env, &ag, &m, true);
+        Self::award_reputation(&env, &ag, &m, RepKind::AutoRelease);
         Self::settle_one(&env, &mut ag, id);
         env.events()
             .publish((symbol_short!("auto_rel"), id, milestone), paid);
@@ -437,7 +488,9 @@ impl ProofEscrow {
     ) -> Result<i128, Error> {
         let mut ag = Self::load_agreement(&env, id)?;
         arbiter.require_auth();
-        if arbiter != ag.arbiter { return Err(Error::Unauthorized); }
+        if arbiter != ag.arbiter {
+            return Err(Error::Unauthorized);
+        }
         let mut m = Self::load_milestone(&env, id, milestone)?;
         if m.status != MilestoneStatus::Disputed {
             return Err(Error::BadState);
@@ -448,18 +501,14 @@ impl ProofEscrow {
             p
         } else {
             let token_client = token::Client::new(&env, &ag.token);
-            token_client.transfer(
-                &env.current_contract_address(),
-                &ag.client,
-                &m.amount,
-            );
+            token_client.transfer(&env.current_contract_address(), &ag.client, &m.amount);
             m.refunded_to_client = m.amount;
             m.status = MilestoneStatus::Refunded;
             0
         };
         Self::save_milestone(&env, id, milestone, &m);
         if to_freelancer {
-            Self::award_reputation(&env, &ag, &m, false);
+            Self::award_reputation(&env, &ag, &m, RepKind::DisputeWon);
         }
         Self::settle_one(&env, &mut ag, id);
         env.events()
@@ -537,6 +586,7 @@ impl ProofEscrow {
         _env: Env,
         rows_checked: u32,
         min_rows: u32,
+        faults_found: u32,
         checks_passed: u32,
         checks_total: u32,
         reconciled_total: i128,
@@ -545,6 +595,7 @@ impl ProofEscrow {
         Self::score_bps(
             rows_checked,
             min_rows,
+            faults_found,
             checks_passed,
             checks_total,
             reconciled_total,
@@ -557,23 +608,29 @@ impl ProofEscrow {
     fn score_bps(
         rows_checked: u32,
         min_rows: u32,
+        faults_found: u32,
         checks_passed: u32,
         checks_total: u32,
         reconciled_total: i128,
         target_reconciled: i128,
     ) -> u32 {
-        if min_rows == 0 || checks_total == 0 {
+        if min_rows == 0 || checks_total == 0 || rows_checked == 0 {
             return 0;
         }
-        let completeness = 4000u64 * rows_checked.min(min_rows) as u64 / min_rows as u64;
-        let quality = 4000u64 * checks_passed.min(checks_total) as u64 / checks_total as u64;
+        let completeness = 3500u64 * rows_checked.min(min_rows) as u64 / min_rows as u64;
+        let quality = 3500u64 * checks_passed.min(checks_total) as u64 / checks_total as u64;
+        // Fault reporting: full component at faults >= 1% of rows checked.
+        // Capped at 1000 bps so it rewards inspection depth without making
+        // invented faults profitable beyond 10% (client can still dispute).
+        let fault_target = (rows_checked / 100).max(1) as u64;
+        let fault_reporting = 1000u64 * (faults_found as u64).min(fault_target) / fault_target;
         let reconciliation: u64 = if target_reconciled <= 0 {
             2000
         } else {
             let capped = reconciled_total.clamp(0, target_reconciled);
             (2000i128 * capped / target_reconciled) as u64
         };
-        (completeness + quality + reconciliation) as u32
+        (completeness + quality + fault_reporting + reconciliation) as u32
     }
 
     fn pay_proportional(env: &Env, ag: &Agreement, m: &mut Milestone) -> i128 {
@@ -591,11 +648,16 @@ impl ProofEscrow {
         paid
     }
 
-    fn award_reputation(env: &Env, ag: &Agreement, m: &Milestone, auto: bool) {
+    fn award_reputation(env: &Env, ag: &Agreement, m: &Milestone, kind: RepKind) {
         let mut rep = Self::reputation(env.clone(), ag.freelancer.clone());
-        if auto {
+        if kind == RepKind::AutoRelease {
             rep.points += 4 + m.score_bps / 2000;
             rep.auto_released_count += 1;
+        } else if kind == RepKind::DisputeWon {
+            // Arbiter sided with the freelancer, but the client disputed:
+            // reduced weight, no rating component (rating is 0), no
+            // unique-client bonus. Dispute count was already recorded.
+            rep.points += 2 + m.score_bps / 2000;
         } else {
             rep.points += 10 + m.rating * 2 + m.score_bps / 1000;
             let seen_key = DataKey::SeenClient(ag.freelancer.clone(), ag.client.clone());
