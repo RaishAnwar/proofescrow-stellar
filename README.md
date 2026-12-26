@@ -138,7 +138,7 @@ Working: contract v2 deployed and seeded end-to-end in Circle testnet USDC
 (above), 31/31 unit tests, fmt/clippy clean,
 one-command judge script (`scripts/judge.sh`), static demo page
 (`demo/`, hosted at https://raishanwar.github.io/proofescrow-stellar/demo/).
-In progress: demo video upload.
+Demo video: https://www.youtube.com/watch?v=Y4YrnHftUjE
 Not claimed: mainnet deployment, audit, real users, x402 HTTP wrapper
 (`verify_receipt` is the on-chain paid-verification primitive it would wrap).
 Testnet only; unaudited; do not send mainnet funds.
